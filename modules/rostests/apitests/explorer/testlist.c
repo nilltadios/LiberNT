@@ -2,6 +2,7 @@
 #include <apitest.h>
 
 extern void func_AddressCommand(void);
+extern void func_AutostartUser(void);
 extern void func_ExplorerPin(void);
 extern void func_DisplayChangeInDisplayChange(void);
 extern void func_FilesChrome(void);
@@ -63,6 +64,7 @@ extern void func_ZoomedWorkArea(void);
 const struct test winetest_testlist[] =
 {
     { "AddressCommand", func_AddressCommand },
+    { "AutostartUser", func_AutostartUser },
     { "ExplorerPin", func_ExplorerPin },
     { "DisplayChangeInDisplayChange", func_DisplayChangeInDisplayChange },
     { "FilesChrome", func_FilesChrome },
