@@ -64,7 +64,6 @@ extern void func_ZoomedWorkArea(void);
 const struct test winetest_testlist[] =
 {
     { "AddressCommand", func_AddressCommand },
-    { "AutostartUser", func_AutostartUser },
     { "ExplorerPin", func_ExplorerPin },
     { "DisplayChangeInDisplayChange", func_DisplayChangeInDisplayChange },
     { "FilesChrome", func_FilesChrome },
@@ -122,5 +121,6 @@ const struct test winetest_testlist[] =
     { "TraySizing", func_TraySizing },
     { "VolumeOsd", func_VolumeOsd },
     { "ZoomedWorkArea", func_ZoomedWorkArea },
+    { "AutostartUser", func_AutostartUser },
     { 0, 0 }
 };

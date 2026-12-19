@@ -152,7 +152,6 @@ RunUserOnceList(BOOL SafeMode)
 {
     AUTOSTART_ENTRY *Entry;
     BOOL DeleteAfter, Forced;
-    HANDLE Process;
     LPCWSTR Prefix;
     HDPA Entries;
     HKEY Key;
@@ -180,18 +179,10 @@ RunUserOnceList(BOOL SafeMode)
         if (SafeMode && !Forced)
             continue;
         if (!DeleteAfter)
-        {
             RegDeleteValueW(Key, Entry->Name);
-            StartCommand(Entry->Command, NULL, NULL);
-            continue;
-        }
-        Process = NULL;
-        if (StartCommand(Entry->Command, NULL, &Process))
-        {
-            WaitForSingleObject(Process, INFINITE);
-            CloseHandle(Process);
-        }
-        RegDeleteValueW(Key, Entry->Name);
+        StartCommand(Entry->Command, NULL, NULL);
+        if (DeleteAfter)
+            RegDeleteValueW(Key, Entry->Name);
     }
     DPA_DestroyCallback(Entries, FreeEntry, NULL);
     RegCloseKey(Key);

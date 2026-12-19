@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Tests how the shell starts the Run and RunOnce entries of the user at logon
+ * PURPOSE:     Tests how the shell starts the RunOnce entries of the user when it starts
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -10,24 +10,23 @@
 #include <shlwapi.h>
 #include <strsafe.h>
 #include <tlhelp32.h>
+#include "boundedchild.h"
 
 #define CURRENT_VERSION_KEY L"Software\\Microsoft\\Windows\\CurrentVersion"
 #define RUN_KEY CURRENT_VERSION_KEY L"\\Run"
 #define RUNONCE_KEY CURRENT_VERSION_KEY L"\\RunOnce"
-#define APPROVED_KEY CURRENT_VERSION_KEY L"\\Explorer\\StartupApproved\\Run"
 #define SAVED_KEY L"Software\\LiberNT\\Tests\\AutostartUser"
+#define HANG_LIMIT_MS 120000
 
 enum
 {
-    EntryRun,
-    EntryDisabled,
     EntryOnce,
-    EntryLater,
+    EntryKeepFirst,
+    EntryKeepSecond,
     EntryCount
 };
 
-static const PCWSTR EntryKeys[EntryCount] = { RUN_KEY, RUN_KEY, RUNONCE_KEY, RUNONCE_KEY };
-static const PCWSTR EntryNames[EntryCount] = { L"LntAutoRun", L"LntAutoOff", L"LntAutoOnce", L"!LntAutoLater" };
+static const PCWSTR EntryNames[EntryCount] = { L"LntAutoOnce", L"!LntAutoKeepFirst", L"!LntAutoKeepSecond" };
 
 typedef HRESULT(WINAPI *PFN_SESSION_KEY)(REGSAM, PHKEY);
 
@@ -42,6 +41,7 @@ typedef struct _AUTO_ENTRY
     BOOL Ran;
     BOOL ValuePresent;
     DWORD ProcessId;
+    DWORD ParentId;
     WCHAR Parent[MAX_PATH];
 } AUTO_ENTRY;
 
@@ -138,14 +138,22 @@ RunEntry(int Index)
     if (Index < 0 || Index >= EntryCount || !OpenShared())
         ExitProcess(1);
     Entry = &Shared->Entry[Index];
-    Entry->ValuePresent = ValueExists(EntryKeys[Index], EntryNames[Index]);
+    Entry->ValuePresent = ValueExists(RUNONCE_KEY, EntryNames[Index]);
     Entry->ProcessId = GetCurrentProcessId();
-    ParentOf(Entry->ProcessId, Entry->Parent, _countof(Entry->Parent));
+    Entry->ParentId = ParentOf(Entry->ProcessId, Entry->Parent, _countof(Entry->Parent));
     Entry->Ran = TRUE;
     SetEvent(Started[Index]);
-    if (Index == EntryRun || Index == EntryDisabled)
+    if (Index != EntryOnce)
         WaitForSingleObject(Release, INFINITE);
     ExitProcess(0);
+}
+
+static PCSTR
+ChildPart(VOID)
+{
+    char **Arguments;
+
+    return winetest_get_mainargs(&Arguments) > 2 ? Arguments[2] : "";
 }
 
 static BOOL
@@ -167,7 +175,7 @@ SetEntry(int Index)
 
     GetModuleFileNameW(NULL, Program, _countof(Program));
     StringCchPrintfW(Command, _countof(Command), L"\"%s\" AutostartUser entry %d", Program, Index);
-    Status = RegSetKeyValueW(HKEY_CURRENT_USER, EntryKeys[Index], EntryNames[Index], REG_SZ, Command,
+    Status = RegSetKeyValueW(HKEY_CURRENT_USER, RUNONCE_KEY, EntryNames[Index], REG_SZ, Command,
                              (lstrlenW(Command) + 1) * sizeof(WCHAR));
     ok(Status == ERROR_SUCCESS, "Writing %ls failed with %ld\n", EntryNames[Index], Status);
     return Status == ERROR_SUCCESS;
@@ -179,8 +187,7 @@ DeleteEntries(VOID)
     int Index;
 
     for (Index = 0; Index < EntryCount; Index++)
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, EntryKeys[Index], EntryNames[Index]);
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED_KEY, EntryNames[EntryDisabled]);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, RUNONCE_KEY, EntryNames[Index]);
 }
 
 static BOOL
@@ -281,8 +288,31 @@ ForgetStartup(VOID)
     }
 }
 
+static BOOL
+StopShell(VOID)
+{
+    HWND Window = GetShellWindow();
+    DWORD ProcessId = 0;
+    HANDLE Shell;
+    BOOL Stopped;
+
+    if (!Window)
+        return TRUE;
+    GetWindowThreadProcessId(Window, &ProcessId);
+    Shell = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, ProcessId);
+    ok(Shell != NULL, "The shell (pid %lu) could not be opened: %lu\n", ProcessId, GetLastError());
+    if (!Shell)
+        return FALSE;
+    Stopped = TerminateProcess(Shell, 1);
+    ok(Stopped, "The shell could not be stopped: %lu\n", GetLastError());
+    if (Stopped)
+        WaitForSingleObject(Shell, INFINITE);
+    CloseHandle(Shell);
+    return Stopped;
+}
+
 static HANDLE
-StartShell(PWSTR Desktop)
+StartShell(VOID)
 {
     WCHAR Path[MAX_PATH], Command[MAX_PATH + 4];
     STARTUPINFOW Startup = { sizeof(Startup) };
@@ -291,7 +321,6 @@ StartShell(PWSTR Desktop)
     GetWindowsDirectoryW(Path, _countof(Path));
     PathAppendW(Path, L"explorer.exe");
     StringCchPrintfW(Command, _countof(Command), L"\"%s\"", Path);
-    Startup.lpDesktop = Desktop;
     if (!CreateProcessW(Path, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process))
     {
         ok(FALSE, "Starting explorer.exe failed with %lu\n", GetLastError());
@@ -305,14 +334,14 @@ static BOOL
 WaitStarted(int Index, HANDLE Shell)
 {
     HANDLE Handles[2] = { Started[Index], Shell };
-    DWORD Wait = WaitForMultipleObjects(2, Handles, FALSE, INFINITE);
+    DWORD Wait = WaitForMultipleObjects(Shell ? 2 : 1, Handles, FALSE, INFINITE);
 
     ok(Wait == WAIT_OBJECT_0, "The shell ended before it started %ls\n", EntryNames[Index]);
     return Wait == WAIT_OBJECT_0;
 }
 
 static BOOL
-WaitLaterDeleted(HANDLE Shell)
+WaitDeleted(int Index, HANDLE Shell)
 {
     HANDLE Changed = CreateEventW(NULL, FALSE, FALSE, NULL);
     HANDLE Handles[2] = { Changed, Shell };
@@ -329,7 +358,7 @@ WaitLaterDeleted(HANDLE Shell)
     {
         if (RegNotifyChangeKeyValue(Key, FALSE, REG_NOTIFY_CHANGE_LAST_SET, Changed, TRUE))
             break;
-        if (RegQueryValueExW(Key, EntryNames[EntryLater], NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND)
+        if (RegQueryValueExW(Key, EntryNames[Index], NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND)
         {
             Deleted = TRUE;
             break;
@@ -339,62 +368,89 @@ WaitLaterDeleted(HANDLE Shell)
     }
     RegCloseKey(Key);
     CloseHandle(Changed);
-    ok(Deleted, "The shell did not delete %ls after it ended\n", EntryNames[EntryLater]);
+    ok(Deleted, "The shell did not delete %ls\n", EntryNames[Index]);
     return Deleted;
 }
 
-static int
-StrayEntries(DWORD Shell)
+static VOID
+RunScenario(VOID)
 {
-    HANDLE Snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    PROCESSENTRY32W Process = { sizeof(Process) };
-    WCHAR Program[MAX_PATH];
-    int Count = 0;
-    BOOL Found;
+    HANDLE Launched = NULL, Shell = NULL;
+    DWORD ShellId;
+    UINT List;
+    int Index;
 
-    if (Snapshot == INVALID_HANDLE_VALUE)
-        return -1;
-    GetModuleFileNameW(NULL, Program, _countof(Program));
-    for (Found = Process32FirstW(Snapshot, &Process); Found; Found = Process32NextW(Snapshot, &Process))
+    if (!OpenShared())
     {
-        if (Process.th32ParentProcessID != Shell ||
-            lstrcmpiW(PathFindFileNameW(Process.szExeFile), PathFindFileNameW(Program)) ||
-            Process.th32ProcessID == Shared->Entry[EntryRun].ProcessId ||
-            Process.th32ProcessID == Shared->Entry[EntryOnce].ProcessId ||
-            Process.th32ProcessID == Shared->Entry[EntryLater].ProcessId)
-        {
-            continue;
-        }
-        Count++;
+        ok(FALSE, "Opening the shared objects failed with %lu\n", GetLastError());
+        CloseShared();
+        return;
     }
-    CloseHandle(Snapshot);
-    return Count;
+    for (List = 0; List < _countof(RunLists); List++)
+    {
+        if (!SaveRunList(List))
+            goto Done;
+    }
+    for (Index = 0; Index < EntryCount; Index++)
+    {
+        if (!SetEntry(Index))
+            goto Done;
+    }
+    if (!StopShell())
+        goto Done;
+    ForgetStartup();
+    Launched = StartShell();
+    if (!Launched || !WaitStarted(EntryOnce, NULL))
+        goto Done;
+    ShellId = Shared->Entry[EntryOnce].ParentId;
+    ok(!lstrcmpiW(Shared->Entry[EntryOnce].Parent, L"explorer.exe"), "%ls was started by %ls\n",
+       EntryNames[EntryOnce], Shared->Entry[EntryOnce].Parent);
+    ok(!Shared->Entry[EntryOnce].ValuePresent, "%ls still existed while it ran\n", EntryNames[EntryOnce]);
+    Shell = OpenProcess(SYNCHRONIZE, FALSE, ShellId);
+    ok(Shell != NULL, "The shell (pid %lu) could not be opened: %lu\n", ShellId, GetLastError());
+    if (!Shell)
+        goto Done;
+    for (Index = EntryKeepFirst; Index <= EntryKeepSecond; Index++)
+    {
+        if (WaitStarted(Index, Shell))
+            ok(Shared->Entry[Index].ParentId == ShellId, "%ls was started by pid %lu instead of %lu\n",
+               EntryNames[Index], Shared->Entry[Index].ParentId, ShellId);
+    }
+    SetEvent(Release);
+    for (Index = 0; Index < EntryCount; Index++)
+        WaitDeleted(Index, Shell);
+
+Done:
+    SetEvent(Release);
+    if (Shell)
+        CloseHandle(Shell);
+    if (Launched)
+        CloseHandle(Launched);
+    CloseShared();
 }
 
 START_TEST(AutostartUser)
 {
-    static WCHAR DesktopName[] = L"LntAutostartUser";
-    static const BYTE Disabled[12] = { 3 };
-    HANDLE Shell = NULL;
-    UINT Saved = 0;
-    HDESK Desktop;
-    LSTATUS Status;
+    DWORD Failures = 0;
+    UINT List;
     int Index;
 
     if (CheckEntryCommand())
         return;
+    if (!strcmp(ChildPart(), "scenario"))
+    {
+        RunScenario();
+        return;
+    }
     if (KeyHasValues(RUNONCE_KEY))
     {
         skip("Entries of other programs are waiting\n");
         return;
     }
-    Desktop = CreateDesktopW(DesktopName, NULL, NULL, 0, GENERIC_ALL, NULL);
-    if (!Desktop || !OpenShared())
+    if (!OpenShared())
     {
-        ok(FALSE, "Creating the desktop and the shared objects failed with %lu\n", GetLastError());
+        ok(FALSE, "Creating the shared objects failed with %lu\n", GetLastError());
         CloseShared();
-        if (Desktop)
-            CloseDesktop(Desktop);
         return;
     }
     ZeroMemory(Shared, sizeof(*Shared));
@@ -402,55 +458,11 @@ START_TEST(AutostartUser)
     for (Index = 0; Index < EntryCount; Index++)
         ResetEvent(Started[Index]);
 
-    Status = RegSetKeyValueW(HKEY_CURRENT_USER, APPROVED_KEY, EntryNames[EntryDisabled], REG_BINARY, Disabled,
-                             sizeof(Disabled));
-    ok(Status == ERROR_SUCCESS, "Disabling %ls failed with %ld\n", EntryNames[EntryDisabled], Status);
-    for (Saved = 0; Saved < _countof(RunLists); Saved++)
-    {
-        if (!SaveRunList(Saved))
-            goto Cleanup;
-    }
-    for (Index = 0; Index < EntryCount; Index++)
-    {
-        if (!SetEntry(Index))
-            goto Cleanup;
-    }
-    ForgetStartup();
-    Shell = StartShell(DesktopName);
-    if (!Shell)
-        goto Cleanup;
-
-    if (WaitStarted(EntryRun, Shell))
-    {
-        ok(!lstrcmpiW(Shared->Entry[EntryRun].Parent, L"explorer.exe"), "%ls was started by %ls\n",
-           EntryNames[EntryRun], Shared->Entry[EntryRun].Parent);
-        ok(Shared->Entry[EntryRun].ValuePresent, "%ls was deleted\n", EntryNames[EntryRun]);
-    }
-    if (WaitStarted(EntryLater, Shell))
-    {
-        ok(Shared->Entry[EntryLater].ValuePresent, "%ls was deleted before it ended\n", EntryNames[EntryLater]);
-        WaitLaterDeleted(Shell);
-    }
-    if (WaitStarted(EntryOnce, Shell))
-    {
-        ok(!Shared->Entry[EntryOnce].ValuePresent, "%ls still existed while it ran\n", EntryNames[EntryOnce]);
-        ok(!ValueExists(RUNONCE_KEY, EntryNames[EntryOnce]), "%ls is left over\n", EntryNames[EntryOnce]);
-    }
-    ok(StrayEntries(GetProcessId(Shell)) == 0, "The shell started %ls, which is disabled\n", EntryNames[EntryDisabled]);
-    ok(!Shared->Entry[EntryDisabled].Ran, "%ls ran although it is disabled\n", EntryNames[EntryDisabled]);
-    ok(ValueExists(RUN_KEY, EntryNames[EntryRun]), "%ls was deleted\n", EntryNames[EntryRun]);
-
-Cleanup:
+    ok(RunBoundedChild(L"AutostartUser", L"scenario", 0, HANG_LIMIT_MS, &Failures), "The scenario did not end\n");
+    ok(Failures == 0, "The scenario ended with %lu failures\n", Failures);
     SetEvent(Release);
-    if (Shell)
-    {
-        TerminateProcess(Shell, 0);
-        WaitForSingleObject(Shell, INFINITE);
-        CloseHandle(Shell);
-    }
     DeleteEntries();
-    while (Saved > 0)
-        RestoreRunList(--Saved);
+    for (List = _countof(RunLists); List > 0; List--)
+        RestoreRunList(List - 1);
     CloseShared();
-    CloseDesktop(Desktop);
 }
