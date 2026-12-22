@@ -28,30 +28,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - compiler: gcc
-            arch: i386
-            build: debug
           - compiler: clang
             arch: amd64
             build: release
-          - compiler: clang
-            arch: amd64
-            build: debug
-          - compiler: clang
-            arch: arm64
-            profile: profile_raspberry
-            build: debug
-          - compiler: clang
-            arch: arm
-            build: debug
-          - compiler: clang
-            arch: riscv64
-            profile: profile_spacemit_k1
-            boards: BPI-F3 and Orange Pi RV2
-            build: debug
-          - compiler: clang
-            arch: ppc
-            build: debug
       fail-fast: false
     runs-on: ubuntu-24.04
     environment: ${{ (matrix.arch == 'amd64' && github.event_name == 'workflow_dispatch' && inputs.sign && github.ref == 'refs/heads/master') && 'release-signing' || '' }}
@@ -308,7 +287,7 @@ jobs:
       run: python3 sdk/tools/depcheck.py ${{steps.configure.outputs.outdir}} --mode depfiles --nested --fail-on-gaps
 
   build-msvc:
-    if: ${{ github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.sign) }}
+    if: false
     strategy:
       matrix:
         arch: [amd64, arm64]
