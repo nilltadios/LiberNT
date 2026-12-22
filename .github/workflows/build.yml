@@ -39,7 +39,7 @@ jobs:
       BUILD_TYPE: ${{ (matrix.arch != 'amd64' && github.event_name == 'workflow_dispatch' && inputs.sign) && 'release' || matrix.build || 'debug' }}
       LIVE_CD: ${{ matrix.arch == 'i386' || matrix.arch == 'amd64' }}
       CCACHE_KEY: ccache-${{ (matrix.build == 'release' || (matrix.arch != 'amd64' && github.event_name == 'workflow_dispatch' && inputs.sign)) && 'release-' || '' }}${{matrix.compiler}}-${{matrix.arch}}-${{ matrix.profile || 'generic' }}-
-      CCACHE_SEED: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.sign) }}
+      CCACHE_SEED: ${{ github.event_name == 'schedule' }}
     steps:
     - name: Free disk space
       run: |
